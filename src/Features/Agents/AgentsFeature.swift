@@ -9,6 +9,8 @@ final class AgentsStore: ObservableObject {
     @Published var book = AgentsSessionBook()
     @Published var queue = AgentsRequestQueue()
     @Published var usage = AgentsUsageState()
+    @Published var codex = PlanState()
+    @Published var grok = PlanState(problem: "Connect Grok")
     @Published var away: AgentsAwayStatus?       // nil hides the Agent Away line
     @Published var approvals = true
     @Published var cost: AgentsCostReport?        // nil while the estimate is off
@@ -24,6 +26,7 @@ final class AgentsFeature: Feature {
     let store: AgentsStore
     private let context: AppContext
     private let usage: AgentsUsageMonitor
+    private let plans: AgentsPlanMonitor
     private let cost: AgentsCostMonitor
     private var pending: [Int: Pending] = [:]
     private var nextRequestID = 1
@@ -46,6 +49,7 @@ final class AgentsFeature: Feature {
         let store = AgentsStore()
         self.store = store
         usage = AgentsUsageMonitor(store: store, fileURL: context.dataURL("agents-usage.json"))
+        plans = AgentsPlanMonitor(store: store, url: context.dataURL("agents-plans.json"))
         cost = AgentsCostMonitor(store: store, indexURL: context.dataURL("agents-cost.json"))
     }
 
@@ -65,6 +69,8 @@ final class AgentsFeature: Feature {
 
         usage.thresholds = { [weak self] in self?.context.config.usageAlerts ?? [] }
         usage.onAlerts = { [weak self] in self?.postUsageAlerts($0) }
+        plans.thresholds = usage.thresholds
+        plans.onAlerts = usage.onAlerts
         cost.isVisible = { [weak self] in
             guard let context = self?.context else { return false }
             let m = context.model
@@ -98,6 +104,7 @@ final class AgentsFeature: Feature {
         context.model.onTabShown[.agents] = nil
         context.onDropdownTabShown["Usage"] = nil
         usage.stop()
+        plans.stop()
         cost.stop()
         sweepTimer?.cancel()
         sweepTimer = nil
@@ -114,7 +121,13 @@ final class AgentsFeature: Feature {
 
     private func apply(_ config: Config) {
         store.approvals = config.agentApprovals
-        if config.usageSource == "keychain" { usage.start() } else { usage.stop() }
+        if config.usageSource == "keychain" {
+            usage.start()
+            plans.start()
+        } else {
+            usage.stop()
+            plans.stop()
+        }
         if config.apiCostEstimate { cost.start() } else { cost.stop() }
         refreshAway(enabled: config.agentAwayStatus)
     }
@@ -123,7 +136,11 @@ final class AgentsFeature: Feature {
         AgentsActions(
             open: { [weak self] id in self?.jump(to: id) },
             answer: { [weak self] id, answer in self?.answer(id, answer) },
-            refreshUsage: { [weak self] in self?.usage.refreshNow() },
+            refreshUsage: { [weak self] in
+                self?.usage.refreshNow()
+                self?.plans.refresh()
+            },
+            connectGrok: { [weak self] in self?.plans.connectGrok() },
             signIn: { [weak self] in self?.signIn() },
             setKeepAwake: { [weak self] on in self?.setKeepAwake(on) },
             showTab: { [weak self] in self?.context.model.select(.agents) })
@@ -462,12 +479,13 @@ final class AgentsFeature: Feature {
     private func postUsageAlerts(_ alerts: [(window: AgentsUsageWindow, threshold: Int)]) {
         for (w, threshold) in alerts {
             let percent = Int(w.percent.rounded())
+            let provider = w.id.hasPrefix("codex.") ? "Codex" : w.id.hasPrefix("grok.") ? "Grok" : "Claude"
             let name = w.id == "seven_day" ? "weekly" : w.title
             let reset = AgentsFormat.reset(w.resetsAt, now: Date())
             context.activities.post(Activity(
                 id: "agents.usage.\(w.id)", priority: .alert, symbol: "gauge.with.dots.needle.67percent",
                 tint: threshold >= 95 ? .red : .orange, accessory: .text("\(percent)%"),
-                title: "Claude \(name) limit at \(percent)%",
+                title: "\(provider) \(name) limit at \(percent)%",
                 subtitle: reset.prefix(1).uppercased() + reset.dropFirst(), duration: 15, opensTab: .agents))
         }
     }
@@ -523,6 +541,8 @@ extension AgentsFeature {
          "pendingRequests": pending.count,
          "approvals": store.approvals,
          "usage": store.usage.snapshot.map { String(describing: $0) } ?? "none",
+         "codexLimits": String(describing: store.codex),
+         "grokLimits": String(describing: store.grok),
          "usageProblem": store.usage.problem.map { String(describing: $0) } ?? "none",
          "agentAway": store.away.map { String(describing: $0) } ?? "hidden",
          "cost": store.cost.map { c in

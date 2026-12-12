@@ -5,6 +5,7 @@ struct AgentsActions {
     var open: @MainActor (String) -> Void = { _ in }                   // bring a session's window forward
     var answer: @MainActor (Int, AgentsAnswer) -> Void = { _, _ in }   // a permission request's buttons
     var refreshUsage: @MainActor () -> Void = {}
+    var connectGrok: @MainActor () -> Void = {}
     var signIn: @MainActor () -> Void = {}                             // signs the claude command in, in a terminal tab
     var setKeepAwake: @MainActor (Bool) -> Void = { _ in }
     var showTab: @MainActor () -> Void = {}                            // the Home card opens the Agents tab
@@ -22,7 +23,7 @@ struct AgentsTabView: View {
             VStack(alignment: .leading, spacing: 8) {
                 AgentsSessionsColumn(store: store, actions: actions, scrolls: scrolls)
                     .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .topLeading)
-                if let cost = store.cost {
+                if let cost = store.cost, store.queue.items.isEmpty {
                     AgentsCostLine(report: cost)
                 }
             }
@@ -47,8 +48,11 @@ private struct AgentsSessionsColumn: View {
             } else if scrolls {
                 ScrollView(.vertical, showsIndicators: false) { list }
             } else {
-                list
-                Spacer(minLength: 0)
+                // Match the live scroll viewport without growing the whole HStack.
+                GeometryReader { box in
+                    list.frame(width: box.size.width, height: box.size.height, alignment: .topLeading)
+                        .clipped()
+                }
             }
         }
     }
@@ -79,7 +83,7 @@ private struct AgentsSessionsColumn: View {
             ForEach(store.queue.items) { request in
                 AgentsRequestCard(request: request, actions: actions, fullText: scrolls)
             }
-            ForEach(store.book.ordered) { session in
+            ForEach(store.book.ordered.prefix(scrolls ? Int.max : store.queue.items.isEmpty ? 2 : 1)) { session in
                 AgentsSessionRow(session: session, cost: store.cost?.sessions[session.id]) { actions.open(session.id) }
             }
         }
@@ -290,7 +294,7 @@ private struct AgentsSideColumn: View {
     var body: some View {
         VStack(alignment: .leading, spacing: 4) {
             if store.usage.enabled {
-                AgentsUsageSummary(usage: store.usage, refresh: actions.refreshUsage, signIn: actions.signIn)
+                AgentsUsageSummary(store: store, actions: actions)
             } else {
                 Text("Usage limits are off")
                     .font(NotchStyle.smallFont)
@@ -304,45 +308,8 @@ private struct AgentsSideColumn: View {
     }
 }
 
-/// Two rings with reset countdowns, model limits below them, and how fresh it all is.
-private struct AgentsUsageSummary: View {
-    let usage: AgentsUsageState
-    let refresh: () -> Void
-    var signIn: () -> Void = {}
-
-    var body: some View {
-        TimelineView(.periodic(from: .now, by: 30)) { context in
-            let now = context.date
-            let stale = usage.isStale(now: now)
-            VStack(alignment: .leading, spacing: 4) {
-                // Fable gets the first ring; the closest other model limit gets a third.
-                let model = usage.snapshot?.otherScoped.max { ($0.percent(at: now) ?? -1) < ($1.percent(at: now) ?? -1) }
-                HStack(alignment: .top, spacing: 4) {
-                    AgentsRingTile(window: usage.snapshot?.fable, title: "Fable", stale: stale, now: now)
-                    AgentsRingTile(window: usage.snapshot?.weekly, title: "Weekly", stale: stale, now: now)
-                    if let model {
-                        AgentsRingTile(window: model, title: model.title, stale: stale, now: now)
-                    }
-                }
-                .frame(maxWidth: .infinity)
-                Button(action: refresh) {
-                    Text(usage.status(now: now))
-                        .font(.system(size: 11))
-                        .foregroundStyle(usage.problem?.isError == true ? Color.orange : NotchStyle.tertiary)
-                        .lineLimit(1)
-                }
-                .buttonStyle(.plain)
-                .help("Check now")
-                if usage.needsSignIn {
-                    AgentsSignInButton(action: signIn)
-                }
-            }
-        }
-    }
-}
-
 /// Opens a terminal tab that signs the `claude` command in, which is where the limits come from.
-private struct AgentsSignInButton: View {
+struct AgentsSignInButton: View {
     let action: () -> Void
 
     var body: some View {
@@ -357,58 +324,6 @@ private struct AgentsSignInButton: View {
         }
         .buttonStyle(.plain)
         .help("Runs claude auth login in a terminal tab; it opens your browser to sign in")
-    }
-}
-
-/// A ring with its title and time to reset.
-private struct AgentsRingTile: View {
-    let window: AgentsUsageWindow?
-    let title: String
-    let stale: Bool
-    let now: Date
-    var size: CGFloat = 46
-
-    var body: some View {
-        VStack(spacing: 3) {
-            AgentsRing(percent: window?.percent(at: now), size: size, stale: stale)
-            Text(title).font(.system(size: 12, weight: .semibold)).lineLimit(1)
-            Text(window.map { AgentsFormat.reset($0.resetsAt, now: now).replacingOccurrences(of: "resets ", with: "") } ?? "–")
-                .font(.system(size: 11))
-                .foregroundStyle(NotchStyle.tertiary)
-                .lineLimit(1)
-        }
-        .frame(width: 106)
-    }
-}
-
-/// A usage ring: white below 80%, orange from 80%, red from 95%.
-struct AgentsRing: View {
-    let percent: Double?
-    let size: CGFloat
-    var stale = false
-
-    var body: some View {
-        let line = max(3, size * 0.1)
-        ZStack {
-            Circle().stroke(Color.white.opacity(0.14), lineWidth: line)
-            if let p = percent {
-                Circle()
-                    .trim(from: 0, to: max(0.005, min(1, p / 100)))
-                    .stroke(Self.color(p), style: StrokeStyle(lineWidth: line, lineCap: .round))
-                    .rotationEffect(.degrees(-90))
-            }
-            Text(percent.map { "\(Int($0.rounded()))%" } ?? "–")
-                .font(.system(size: size * 0.26, weight: .semibold))
-                .monospacedDigit()
-                .foregroundStyle(.white)
-        }
-        .padding(line / 2)
-        .frame(width: size, height: size)
-        .opacity(stale ? 0.55 : 1)
-    }
-
-    static func color(_ p: Double) -> Color {
-        p >= 95 ? .red : p >= 80 ? .orange : Color(red: 0.55, green: 0.8, blue: 1)
     }
 }
 
@@ -450,7 +365,7 @@ private struct AgentsAwayRow: View {
     }
 }
 
-/// The Home card: how many sessions work or wait, and the two limits.
+/// The Home card: how many sessions work or wait, and the highest usage per plan.
 struct AgentsHomeCard: View {
     @ObservedObject var store: AgentsStore
     let actions: AgentsActions
@@ -459,7 +374,6 @@ struct AgentsHomeCard: View {
         let working = store.book.count(.working)
         let waiting = store.book.count(.waiting)
         let requests = store.queue.items.count
-        let stale = store.usage.isStale(now: Date())
         VStack(alignment: .leading, spacing: 0) {
             HStack(spacing: 6) {
                 Image(systemName: "sparkles")
@@ -496,10 +410,7 @@ struct AgentsHomeCard: View {
             }
             Spacer(minLength: 6)
             if store.usage.enabled {
-                HStack(spacing: 12) {
-                    mini(store.usage.snapshot?.fable, "Fable", stale)
-                    mini(store.usage.snapshot?.weekly, "week", stale)
-                }
+                HomeLimits(store: store)
             }
         }
         .foregroundStyle(.white)
@@ -509,107 +420,6 @@ struct AgentsHomeCard: View {
         .onTapGesture { actions.showTab() }
     }
 
-    private func mini(_ w: AgentsUsageWindow?, _ label: String, _ stale: Bool) -> some View {
-        VStack(spacing: 2) {
-            AgentsRing(percent: w?.percent(at: Date()), size: 36, stale: stale)
-            Text(label).font(.system(size: 10)).foregroundStyle(NotchStyle.tertiary)
-        }
-    }
-}
-
-/// The menu bar dropdown's Usage tab: big rings, reset times, model limits.
-struct AgentsUsagePanel: View {
-    @ObservedObject var store: AgentsStore
-    let actions: AgentsActions
-
-    var body: some View {
-        TimelineView(.periodic(from: .now, by: 30)) { context in
-            let now = context.date
-            let usage = store.usage
-            let stale = usage.isStale(now: now)
-            VStack(alignment: .leading, spacing: 18) {
-                HStack(spacing: 8) {
-                    Text("Claude usage").font(.system(size: 15, weight: .semibold))
-                    Spacer(minLength: 0)
-                    if usage.enabled {
-                        Text(usage.status(now: now))
-                            .font(NotchStyle.smallFont)
-                            .foregroundStyle(usage.problem?.isError == true ? Color.orange : NotchStyle.tertiary)
-                        Button(action: actions.refreshUsage) {
-                            Image(systemName: "arrow.clockwise").font(.system(size: 12, weight: .semibold))
-                        }
-                        .buttonStyle(.plain)
-                        .help("Check now")
-                        if usage.needsSignIn {
-                            AgentsSignInButton(action: actions.signIn)
-                        }
-                    }
-                }
-                if !usage.enabled {
-                    Text("Usage limits are off. Set \"usageSource\" to \"keychain\" in config.json to show them.")
-                        .font(NotchStyle.bodyFont)
-                        .foregroundStyle(NotchStyle.secondary)
-                } else {
-                    HStack(alignment: .top, spacing: 32) {
-                        bigTile(usage.snapshot?.fable, "Fable limit", stale, now)
-                        bigTile(usage.snapshot?.weekly, "Weekly limit", stale, now)
-                    }
-                    if let scoped = usage.snapshot?.otherScoped, !scoped.isEmpty {
-                        VStack(alignment: .leading, spacing: 8) {
-                            ForEach(scoped) { bar($0, stale, now) }
-                        }
-                    }
-                }
-                if let cost = store.cost {
-                    AgentsCostPanel(report: cost)
-                }
-                Spacer(minLength: 0)
-            }
-            .padding(20)
-        }
-        .foregroundStyle(.white)
-        .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .topLeading)
-        .background(Color.black)
-        .environment(\.colorScheme, .dark)
-    }
-
-    private func bigTile(_ w: AgentsUsageWindow?, _ title: String, _ stale: Bool, _ now: Date) -> some View {
-        HStack(spacing: 14) {
-            AgentsRing(percent: w?.percent(at: now), size: 84, stale: stale)
-            VStack(alignment: .leading, spacing: 3) {
-                Text(title).font(NotchStyle.titleFont)
-                Text(w.map { AgentsFormat.reset($0.resetsAt, now: now) } ?? "No data yet")
-                    .font(NotchStyle.bodyFont)
-                    .foregroundStyle(NotchStyle.secondary)
-                if let at = w?.resetsAt, at > now {
-                    Text(Self.clock(at, now: now)).font(NotchStyle.smallFont).foregroundStyle(NotchStyle.tertiary)
-                }
-            }
-        }
-    }
-
-    private func bar(_ w: AgentsUsageWindow, _ stale: Bool, _ now: Date) -> some View {
-        HStack(spacing: 10) {
-            Text(w.title).font(NotchStyle.bodyFont).frame(width: 130, alignment: .leading).lineLimit(1)
-            ZStack(alignment: .leading) {
-                Capsule().fill(Color.white.opacity(0.12))
-                if let p = w.percent(at: now) {
-                    Capsule().fill(AgentsRing.color(p)).frame(width: max(4, 180 * p / 100))
-                }
-            }
-            .frame(width: 180, height: 6)
-            Text(w.percent(at: now).map { "\(Int($0.rounded()))%" } ?? "–").font(NotchStyle.bodyFont).monospacedDigit().frame(width: 40, alignment: .trailing)
-            Text(AgentsFormat.reset(w.resetsAt, now: now)).font(NotchStyle.smallFont).foregroundStyle(NotchStyle.tertiary)
-        }
-        .opacity(stale ? 0.55 : 1)
-    }
-
-    /// "at 18:00" today, "Tue 11:00" on another day.
-    private static func clock(_ date: Date, now: Date) -> String {
-        Calendar.current.isDate(date, inSameDayAs: now)
-            ? "at " + date.formatted(.dateTime.hour().minute())
-            : date.formatted(.dateTime.weekday(.abbreviated).hour().minute())
-    }
 }
 
 /// The spans the cost views show, shortest first.
@@ -686,7 +496,7 @@ private struct AgentsCostLine: View {
 }
 
 /// The Usage dropdown's cost section: totals, the last 14 days, and the models behind them.
-private struct AgentsCostPanel: View {
+struct AgentsCostPanel: View {
     let report: AgentsCostReport
 
     var body: some View {

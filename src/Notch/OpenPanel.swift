@@ -180,7 +180,7 @@ private struct SettingsTab: View {
 
             ScrollView(.vertical, showsIndicators: false) {
                 LazyVGrid(columns: [GridItem(.flexible(), spacing: 14), GridItem(.flexible())], alignment: .leading, spacing: 6) {
-                    toggle("Claude usage limits", Binding(
+                    toggle("AI usage limits", Binding(
                         get: { model.config.usageSource == "keychain" },
                         set: { on in model.updateConfig { $0.usageSource = on ? "keychain" : "off" } }))
                     ForEach(switches.indices, id: \.self) { i in

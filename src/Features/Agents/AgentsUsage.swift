@@ -11,6 +11,7 @@ struct AgentsUsageWindow: Codable, Equatable, Identifiable {
     /// Nil once the window has reset: the saved value belongs to the window before, and
     /// what's used since is unknown until the next check.
     func percent(at now: Date) -> Double? {
+        guard percent.isFinite else { return nil }
         if let resetsAt, resetsAt <= now { return nil }
         return percent
     }
@@ -24,10 +25,12 @@ struct AgentsUsageSnapshot: Codable, Equatable {
 
     var windows: [AgentsUsageWindow] { [fiveHour, weekly].compactMap { $0 } + scoped }
 
-    /// The Fable weekly limit, which replaced the 5-hour ring in the UI.
-    var fable: AgentsUsageWindow? { scoped.first { $0.id == "scoped.fable" } }
-    /// Model limits other than Fable's, which already has its own ring.
-    var otherScoped: [AgentsUsageWindow] { scoped.filter { $0.id != "scoped.fable" } }
+    /// Keep Fable next to the base windows in both old and new usage replies.
+    var displayWindows: [AgentsUsageWindow] {
+        let fable = scoped.filter { $0.title.lowercased() == "fable weekly" }
+        let rest = scoped.filter { $0.title.lowercased() != "fable weekly" }
+        return [fiveHour, weekly].compactMap { $0 } + fable + rest
+    }
 }
 
 enum AgentsUsageProblem: Equatable {
@@ -108,8 +111,8 @@ enum AgentsUsageParser {
 
     static func snapshot(from data: Data, now: Date) -> AgentsUsageSnapshot? {
         guard let json = (try? JSONSerialization.jsonObject(with: data)) as? [String: Any] else { return nil }
-        let fiveHour = window(json["five_hour"], id: "five_hour", title: "5-hour")
-        let weekly = window(json["seven_day"], id: "seven_day", title: "Weekly")
+        var fiveHour = window(json["five_hour"], id: "five_hour", title: "5-hour")
+        var weekly = window(json["seven_day"], id: "seven_day", title: "Weekly")
         var scoped: [AgentsUsageWindow] = []
         // Older replies: one key per model, most of them null.
         for key in json.keys.sorted() where key.hasPrefix("seven_day_") {
@@ -120,7 +123,16 @@ enum AgentsUsageParser {
         }
         // Newer replies: a list of limits, which wins over the per-model keys.
         for limit in json["limits"] as? [[String: Any]] ?? [] {
-            guard limit["kind"] as? String == "weekly_scoped",
+            let kind = limit["kind"] as? String
+            if let p = number(limit["percent"] ?? limit["utilization"]), p.isFinite {
+                let reset = date(limit["resets_at"])
+                if kind == "five_hour" || kind == "session" {
+                    fiveHour = .init(id: "five_hour", title: "5-hour", percent: clamp(p), resetsAt: reset)
+                } else if kind == "weekly" || kind == "seven_day" {
+                    weekly = .init(id: "seven_day", title: "Weekly", percent: clamp(p), resetsAt: reset)
+                }
+            }
+            guard kind == "weekly_scoped",
                   let scope = limit["scope"] as? [String: Any], let model = scope["model"] as? [String: Any],
                   let percent = number(limit["percent"] ?? limit["utilization"]) else { continue }
             let name = (model["display_name"] as? String) ?? (model["id"] as? String) ?? "Model"
@@ -159,7 +171,7 @@ enum AgentsUsageParser {
     }
 
     private static func window(_ value: Any?, id: String, title: String) -> AgentsUsageWindow? {
-        guard let w = value as? [String: Any], let percent = number(w["utilization"]) else { return nil }
+        guard let w = value as? [String: Any], let percent = number(w["utilization"] ?? w["percent"]) else { return nil }
         return AgentsUsageWindow(id: id, title: title, percent: clamp(percent), resetsAt: date(w["resets_at"]))
     }
 

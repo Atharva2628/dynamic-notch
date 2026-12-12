@@ -46,6 +46,17 @@ notch state
 `notch help` lists every command. `notch state` prints the app's live state as JSON, for
 troubleshooting.
 
+## Plan usage
+
+Open **Agents** for usage by provider. Home shows the most-used window on each
+plan. The menu bar terminal’s **Usage** tab lists every reported window. Hover
+over a provider for reset dates and freshness. A clock marks a saved or stale
+reading. A dash means usage is unknown or the previous window has reset.
+
+- **Claude** shows session, weekly and model limits from Claude Code, including Fable when available.
+- **Codex** uses the signed-in app or CLI’s [account usage method](https://developers.openai.com/codex/app-server/). The plan determines the windows.
+- **Grok** uses the [personal dashboard](https://grok.com/dashboard). Choose **Sync** in Agents, sign in and open Usage. The app checks the dashboard every five minutes after it recognizes the weekly percentage. It reads the visible usage label in its own WebKit window. If the dashboard layout or sign-in is unsupported, enter the percentage used and optionally the reset time. A manual reading pauses automatic updates until you reconnect.
+
 ## Requirements
 - macOS 26 or later on a Mac with a notch (built and tested on a MacBook Air M4, macOS 27.2).
 - Xcode Command Line Tools (`xcode-select --install`). No Xcode.
@@ -150,8 +161,8 @@ choose Reload Settings.
 | **Agents (Claude Code)** | | |
 | `agentApprovals` | `true` | Allow and Deny permission requests from the notch; `false` only shows that one is waiting |
 | `agentSound` | `"Sosumi"` | sound when a session finishes; `""` for silent |
-| `usageSource` | `"keychain"` | usage limits from Claude Code's sign-in, which the app has Claude Code renew (`claude -p /usage`, no model request) when it expires; `"off"` hides them |
-| `usageAlerts` | `[95, 80]` | alert at these percents of the 5-hour or weekly limit |
+| `usageSource` | `"keychain"` | enables Claude, Codex and connected Grok usage checks. `"off"` stops checks and hides all plan limits |
+| `usageAlerts` | `[95, 80]` | alert once at each threshold per provider and window |
 | `apiCostEstimate` | `true` | what your Claude Code tokens would cost at API prices, and how many tokens, for 5 hours, today, 7 and 30 days, and all time (Agents tab, Home card, Usage tab) |
 | `agentAwayStatus` | `true` | show Agent Away's status |
 | **Clipboard and Shelf** | | |

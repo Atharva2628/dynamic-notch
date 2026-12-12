@@ -222,6 +222,34 @@ extension AgentsFeature {
               "agents: model weekly limits come from per-model keys and the limits list; nulls are skipped")
         check(AgentsUsageParser.snapshot(from: Data("{}".utf8), now: t0) == nil
               && AgentsUsageParser.snapshot(from: Data("nope".utf8), now: t0) == nil, "agents: an empty or broken reply gives nothing")
+        let multi = #"{"limits":[{"kind":"five_hour","percent":0},{"kind":"weekly","percent":43}]}"#
+        let parsed = AgentsUsageParser.snapshot(from: Data(multi.utf8), now: t0)
+        check(parsed?.windows.map(\.percent) == [0, 43], "agents: an idle session is still a 5-hour window")
+        check(snapshot?.displayWindows.map(\.shortTitle) == ["5h", "Week", "Fable", "Sonnet"],
+              "agents: keep the three common limits first")
+        let weekly: [String: Any] = ["usedPercent": 17, "windowDurationMins": 10080,
+                                     "resetsAt": at(9000).timeIntervalSince1970]
+        let solo = CodexLimits.parse(["rateLimits": ["primary": weekly]], now: t0)
+        check(solo?.windows.map(\.title) == ["Weekly"] && solo?.windows.first?.percent(at: at(9001)) == nil,
+              "agents: primary can be weekly, and expires at reset")
+        let hourly: [String: Any] = ["usedPercent": 99, "windowDurationMins": 300]
+        let codexBoth = CodexLimits.parse(["rateLimits": ["primary": weekly],
+            "rateLimitsByLimitId": ["codex": ["primary": hourly, "secondary": weekly]]], now: t0)
+        check(codexBoth?.windows.map(\.shortTitle) == ["5h", "Week"] && codexBoth?.windows.last?.id == solo?.windows.first?.id,
+              "agents: Codex map wins without duplicates and IDs survive slot changes")
+        check(CodexLimits.parse(["rateLimits": ["primary": ["usedPercent": "NaN"]]], now: t0) == nil,
+              "agents: invalid usage isn't a zero")
+        check(GrokLimits.parse("Weekly usage\n38% remaining", now: t0)?.windows.first?.percent == 62 &&
+              GrokLimits.parse("This week 83.2% used", now: t0)?.windows.first?.percent == 83.2,
+              "agents: Grok used and remaining percentages")
+        check(GrokLimits.parse("Weekly usage: 40%", now: t0)?.windows.first?.percent == 40,
+              "agents: Grok accepts a labeled percentage")
+        check(GrokLimits.parse("weekly 50% off", now: t0) == nil &&
+              GrokLimits.parse("Weekly 50% used, 10% used", now: t0) == nil &&
+              GrokLimits.parse("Weekly 150% used", now: t0) == nil,
+              "agents: ignore ambiguous or invalid dashboard text")
+        let manual = GrokLimits.reading(10, reset: nil, now: t0, manual: true)
+        check(PlanState(reading: manual).stale(t0), "agents: never present saved Grok data as live")
         let ms = (t0.timeIntervalSince1970 + 3600) * 1000
         check(AgentsUsageParser.token(from: Data(#"{"claudeAiOauth":{"accessToken":"test-token","expiresAt":\#(ms)}}"#.utf8), now: t0) == .ok("test-token")
               && AgentsUsageParser.token(from: Data(#"{"claudeAiOauth":{"accessToken":"test-token","expiresAt":\#(ms)}}"#.utf8), now: at(7200)) == .expired(canRefresh: false)
@@ -316,6 +344,14 @@ extension AgentsFeature {
     static func snapshotViews() -> [(name: String, view: AnyView)] {
         let busy = sampleStore(withRequest: true)
         let calm = sampleStore(withRequest: false)
+        let stale = sampleStore(withRequest: false)
+        stale.usage.snapshot?.fiveHour = nil
+        stale.usage.problem = .rateLimited
+        stale.grok.reading?.manual = true
+        stale.codex.reading?.windows.removeFirst()
+        let many = sampleStore(withRequest: false)
+        many.usage.snapshot?.scoped.append(.init(id: "scoped.sonnet", title: "Sonnet weekly", percent: 90, resetsAt: nil))
+        many.usage.problem = .offline
         let actions = AgentsActions()
         func tab(_ store: AgentsStore) -> AnyView {
             AnyView(AgentsTabView(store: store, actions: actions, scrolls: false)
@@ -328,12 +364,14 @@ extension AgentsFeature {
             ("agents-tab-request", tab(busy)),
             ("agents-tab-sessions", tab(calm)),
             ("agents-tab-empty", tab(AgentsStore())),
+            ("agents-tab-stale", tab(stale)),
+            ("agents-tab-extra", tab(many)),
             ("agents-home-card", AnyView(AgentsHomeCard(store: busy, actions: actions)
                 .frame(width: 145, height: 186)
                 .background(NotchStyle.card, in: RoundedRectangle(cornerRadius: NotchStyle.cornerRadius, style: .continuous))
                 .background(Color.black)
                 .environment(\.colorScheme, .dark))),
-            ("agents-usage-dropdown", AnyView(AgentsUsagePanel(store: calm, actions: actions).frame(width: 720, height: 380))),
+            ("agents-usage-dropdown", AnyView(AgentsUsagePanel(store: calm, actions: actions, scrolls: false).frame(width: 720, height: 380))),
         ]
     }
 
@@ -370,6 +408,11 @@ extension AgentsFeature {
             weekly: AgentsUsageWindow(id: "seven_day", title: "Weekly", percent: 81, resetsAt: now + 3 * 86400 + 4 * 3600),
             scoped: [AgentsUsageWindow(id: "scoped.fable", title: "Fable weekly", percent: 12, resetsAt: now + 3 * 86400 + 4 * 3600)],
             fetchedAt: now - 120), problem: nil)
+        store.codex = PlanState(reading: PlanReading(windows: [
+            .init(id: "codex.300", title: "5h", percent: 100, resetsAt: now + 3000),
+            .init(id: "codex.10080", title: "Weekly", percent: 24, resetsAt: now + 98000)
+        ], fetchedAt: now))
+        store.grok = PlanState(reading: GrokLimits.reading(63, reset: now + 259200, now: now, manual: withRequest))
         store.away = AgentsAwayStatus(running: true, keepAwake: true, lidClosed: false, askFirst: false, heat: nil)
         func span(_ cost: Double, _ tokens: Int) -> AgentsCostTotals {
             AgentsCostTotals(cost: cost, tokens: tokens, output: tokens / 120, read: tokens * 9 / 10, written: tokens / 20, messages: 1)
