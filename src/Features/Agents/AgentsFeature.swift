@@ -6,6 +6,7 @@ import os
 /// What the Agents tab, the Home card and the Usage dropdown draw from.
 @MainActor
 final class AgentsStore: ObservableObject {
+    @Published var codexSessions: [AgentsSession] = []
     @Published var book = AgentsSessionBook()
     @Published var queue = AgentsRequestQueue()
     @Published var usage = AgentsUsageState()
@@ -26,6 +27,7 @@ final class AgentsFeature: Feature {
     let store: AgentsStore
     private let context: AppContext
     private let usage: AgentsUsageMonitor
+    private let codexSessions = CodexSessionMonitor()
     private let plans: AgentsPlanMonitor
     private let cost: AgentsCostMonitor
     private var pending: [Int: Pending] = [:]
@@ -56,6 +58,7 @@ final class AgentsFeature: Feature {
     func start() {
         let store = self.store
         let actions = makeActions()
+        codexSessions.start(store: store) { [weak self] in self?.cost.turnEnded() }
         context.registerTab(.agents) { AgentsTabView(store: store, actions: actions) }
         context.registerHomeCard { AgentsHomeCard(store: store, actions: actions) }
         context.registerDropdownTab("Usage", symbol: "gauge.with.dots.needle.50percent") {
@@ -100,6 +103,7 @@ final class AgentsFeature: Feature {
     }
 
     func stop() {
+        codexSessions.stop()
         bag.removeAll()
         context.model.onTabShown[.agents] = nil
         context.onDropdownTabShown["Usage"] = nil
@@ -425,6 +429,11 @@ final class AgentsFeature: Feature {
 
     /// Brings the session's terminal or Claude window to the front.
     private func jump(to sessionID: String) {
+        if sessionID.hasPrefix("codex:"), let id = UUID(uuidString: String(sessionID.dropFirst(6))),
+           let url = URL(string: "codex://threads/" + id.uuidString.lowercased()) {
+            NSWorkspace.shared.open(url)
+            return
+        }
         guard let pid = store.book.sessions[sessionID]?.pid else { return }
         guard let host = hostApp(for: pid) else {
             Self.log.info("no app window found for Claude Code pid \(pid)")
@@ -537,7 +546,7 @@ final class AgentsFeature: Feature {
 
 extension AgentsFeature {
     func debugState() -> [String: Any] {
-        ["sessions": store.book.ordered.map { ["project": $0.project, "state": $0.state.rawValue, "tool": $0.tool ?? ""] },
+        ["sessions": store.sessions.map { ["provider": $0.isCodex ? "Codex" : "Claude", "project": $0.project, "state": $0.state.rawValue, "tool": $0.tool ?? ""] },
          "pendingRequests": pending.count,
          "approvals": store.approvals,
          "usage": store.usage.snapshot.map { String(describing: $0) } ?? "none",

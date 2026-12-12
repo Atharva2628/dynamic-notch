@@ -50,7 +50,7 @@ enum NotchTab: String, CaseIterable, Identifiable, Codable {
         switch self {
         case .home: "Agents, system, calendar and clipboard at a glance."
         case .terminal: "Your shell, with tabs, also in the menu bar."
-        case .agents: "Claude sessions and approvals, plus Claude, Codex and Grok limits."
+        case .agents: "Claude Code and Codex sessions, approvals and plan limits."
         case .system: "CPU, GPU, memory, SSD, network, battery and heat."
         case .calendar: "Today, the next 7 days, and a Join button for meetings."
         case .clipboard: "The last 40 copies plus pins, searchable."

@@ -3,9 +3,9 @@
 A personal "dynamic island" for the MacBook notch, replacing Notchy. The plan and the
 feature list are in `SPEC.md`, a local working doc that is not published.
 
-Status: **every v1 feature is built and installed** (terminal, Claude Code agents, system
+Status: **every v1 feature is built and installed** (terminal, Claude Code and Codex sessions, system
 stats, calendar, clipboard, shelf, prompter, music, downloads, Quick Capture, Skim asks and
-the `notch` command). `--selftest` passes 474 checks. Checked live through `notch state`:
+the `notch` command). Run `--selftest` to check the build. Checked live through `notch state`:
 the notch window's place and level on every Space, opening tabs and keyboard focus, the
 menu bar terminal with a live shell, Claude Code hooks reaching the Agents tab, a
 permission request showing and clearing, timed activities, and the login item. Hovering
@@ -48,14 +48,19 @@ troubleshooting.
 
 ## Plan usage
 
-Open **Agents** for usage by provider. Home shows the most-used window on each
-plan. The menu bar terminal’s **Usage** tab lists every reported window. Hover
+Open **Agents** for usage by provider. Home puts weekly usage first and shows the five-hour and Fable limits alongside it. The menu bar terminal’s **Usage** tab lists every reported window. Hover
 over a provider for reset dates and freshness. A clock marks a saved or stale
 reading. A dash means usage is unknown or the previous window has reset.
 
 - **Claude** shows session, weekly and model limits from Claude Code, including Fable when available.
 - **Codex** uses the signed-in app or CLI’s [account usage method](https://developers.openai.com/codex/app-server/). The plan determines the windows.
-- **Grok** uses the [personal dashboard](https://grok.com/dashboard). Choose **Sync** in Agents, sign in and open Usage. The app checks the dashboard every five minutes after it recognizes the weekly percentage. It reads the visible usage label in its own WebKit window. If the dashboard layout or sign-in is unsupported, enter the percentage used and optionally the reset time. A manual reading pauses automatic updates until you reconnect.
+- **Grok** reads the personal weekly meter saved by Grok Bot. Its timestamp is the last time Grok Bot checked the plan. The [personal dashboard](https://grok.com/dashboard) and manual entry remain available as fallbacks.
+
+## Sessions and API estimates
+
+The **Agents** tab combines Claude Code hooks with active Codex turns. Codex status comes from read-only queries against its local thread and turn databases. Completed turns remain visible for five minutes. The schema is local to the installed version, so a future Codex update may require changing the reader. Agent Away uses the same turn status for idle detection.
+
+The **API equivalent** totals combine Claude Code transcripts, [Codex token usage at standard OpenAI prices](https://developers.openai.com/api/docs/pricing) and Grok CLI per-turn costs. Cached inputs count once at the cache rate. The estimate excludes automated Codex reviews, unknown model prices, and Grok Bot chats without token or cost records. A subscription percentage alone cannot give a dollar amount.
 
 ## Requirements
 - macOS 26 or later on a Mac with a notch (built and tested on a MacBook Air M4, macOS 27.2).
@@ -98,7 +103,7 @@ permission requests wait up to 110 s for Allow or Deny in the notch, then fall b
 Claude Code's own prompt. To keep answering them in Claude Code, turn off Approve Claude
 requests here in the Settings tab (`agentApprovals` in `config.json`): the notch then only
 shows that a request is waiting. Or install with `--no-hooks`, which adds no hooks at all
-(the Agents tab stays empty):
+(Codex sessions remain visible):
 
 ```bash
 sh scripts/install.sh --no-hooks
@@ -158,12 +163,12 @@ choose Reload Settings.
 | `terminalFontSize` | `13` | points |
 | `terminalScrollback` | `10000` | lines kept per tab |
 | `terminalWidth`, `terminalHeight` | `720`, `420` | menu bar dropdown size; remembered when you resize it |
-| **Agents (Claude Code)** | | |
+| **Agents** | | |
 | `agentApprovals` | `true` | Allow and Deny permission requests from the notch; `false` only shows that one is waiting |
 | `agentSound` | `"Sosumi"` | sound when a session finishes; `""` for silent |
 | `usageSource` | `"keychain"` | enables Claude, Codex and connected Grok usage checks. `"off"` stops checks and hides all plan limits |
 | `usageAlerts` | `[95, 80]` | alert once at each threshold per provider and window |
-| `apiCostEstimate` | `true` | what your Claude Code tokens would cost at API prices, and how many tokens, for 5 hours, today, 7 and 30 days, and all time (Agents tab, Home card, Usage tab) |
+| `apiCostEstimate` | `true` | combined API-equivalent costs and tokens for Claude Code, Codex and Grok CLI, for 5 hours, today, 7 and 30 days, and all time (Agents tab, Home card, Usage tab) |
 | `agentAwayStatus` | `true` | show Agent Away's status |
 | **Clipboard and Shelf** | | |
 | `clipboardHotkey` | `"ctrl+alt+v"` | opens the clipboard history |
@@ -227,7 +232,7 @@ APP="$HOME/Library/Application Support/DynamicNotch/DynamicNotch.app/Contents/Ma
 ```bash
 "$APP" --cost
 ```
-`--cost` adds up your Claude Code transcripts at API prices and prints the totals (it saves
+`--cost` adds up local agent usage at API prices and prints the totals (it saves
 nothing).
 
 `--selftest` checks geometry, sizes, the activity queue, settings parsing and each

@@ -7,8 +7,8 @@ struct LimitGroup: Identifiable {
     let stale: Bool
     var id: String { name }
 
-    func highest(_ now: Date) -> AgentsUsageWindow? {
-        windows.filter { $0.percent(at: now) != nil }.max { $0.percent < $1.percent }
+    func homeWindow(_ column: String) -> AgentsUsageWindow? {
+        windows.first { $0.shortTitle == column }
     }
 
     var accent: Color {
@@ -90,8 +90,8 @@ private struct LimitHeader: View {
             Spacer(minLength: 0)
             if usage.needsSignIn {
                 AgentsSignInButton(action: actions.signIn)
-            } else if usage.problem != nil {
-                Text(usage.status(now: now)).font(NotchStyle.smallFont).foregroundStyle(.orange)
+            } else if let problem = usage.problem {
+                Text(problem == .rateLimited ? "Claude refresh delayed" : problem.message).font(NotchStyle.smallFont).foregroundStyle(.orange)
                     .lineLimit(1).help(usage.status(now: now))
             }
             Button(action: actions.refreshUsage) {
@@ -154,23 +154,36 @@ struct AgentsUsageSummary: View {
 struct HomeLimits: View {
     @ObservedObject var store: AgentsStore
 
+    private let columns = ["Week", "5h", "Fable"]
+
     var body: some View {
         TimelineView(.periodic(from: .now, by: 30)) { context in
-            VStack(spacing: 4) {
-                ForEach(store.limits(context.date)) { group in
-                    let window = group.highest(context.date)
-                    HStack(spacing: 4) {
-                        Text(group.name).foregroundStyle(group.accent)
-                        Text(window?.shortTitle ?? "").foregroundStyle(NotchStyle.secondary)
-                        Spacer(minLength: 0)
-                        if group.stale { Image(systemName: "clock").foregroundStyle(.orange).font(.system(size: 9)) }
-                        Text(window?.label(at: context.date) ?? "–").monospacedDigit().fontWeight(.semibold)
-                            .foregroundStyle(window.map { $0.percent >= 80 ? group.color($0.percent) : .white } ?? .white)
-                            .fixedSize()
+            let groups = store.limits(context.date)
+            Grid(alignment: .trailing, horizontalSpacing: 3, verticalSpacing: 3) {
+                GridRow {
+                    Color.clear.frame(width: 1, height: 1)
+                    ForEach(columns, id: \.self) { title in
+                        Text(title).foregroundStyle(title == "Week" ? Color.white : NotchStyle.secondary)
                     }
-                    .font(.system(size: 10)).lineLimit(1).help(group.tooltip)
+                }
+                ForEach(groups) { group in
+                    GridRow {
+                        Text(group.name).foregroundStyle(group.accent).gridColumnAlignment(.leading)
+                        ForEach(columns, id: \.self) { column in
+                            let window = group.homeWindow(column)
+                            let used = window?.percent(at: context.date)
+                            Text(window?.label(at: context.date) ?? (column == "Week" ? "–" : ""))
+                                .monospacedDigit()
+                                .fontWeight(column == "Week" ? .bold : .regular)
+                                .foregroundStyle((used ?? 0) >= 80 ? group.color(used ?? 0) : column == "Week" ? .white : NotchStyle.secondary)
+                                .opacity(group.stale ? 0.6 : 1)
+                        }
+                    }
+                    .help(group.tooltip)
                 }
             }
+            .font(.system(size: 10)).lineLimit(1).minimumScaleFactor(0.85)
+            .frame(maxWidth: .infinity, alignment: .leading)
         }
     }
 }

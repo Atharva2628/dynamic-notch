@@ -248,6 +248,12 @@ extension AgentsFeature {
               GrokLimits.parse("Weekly 50% used, 10% used", now: t0) == nil &&
               GrokLimits.parse("Weekly 150% used", now: t0) == nil,
               "agents: ignore ambiguous or invalid dashboard text")
+        let bot = #"{"value":{"reading":{"usage":{"isTeamSeat":false,"hasNonZeroIncludedLimit":true,"percentUsed":59.3,"nextResetMs":1800100000000},"readAtMs":1799999999000},"expiresAtMs":1800003600000}}"#
+        check(GrokBotUsage.parse(Data(bot.utf8), now: t0)?.windows.first?.percent == 59.3
+              && GrokBotUsage.parse(Data(bot.utf8), now: at(4000)) == nil, "agents: Grok Bot personal meter respects expiration")
+        let layout = LimitGroup(name: "Claude", windows: snapshot?.displayWindows ?? [], status: "", stale: false)
+        check(layout.homeWindow("Week")?.percent == 81 && layout.homeWindow("5h")?.percent == 42
+              && layout.homeWindow("Fable")?.percent == 73, "agents: Home includes all three Claude windows")
         let manual = GrokLimits.reading(10, reset: nil, now: t0, manual: true)
         check(PlanState(reading: manual).stale(t0), "agents: never present saved Grok data as live")
         let ms = (t0.timeIntervalSince1970 + 3600) * 1000
@@ -403,6 +409,8 @@ extension AgentsFeature {
             book.apply(event("PreToolUse", "d", "tools-and-optimizations", ["tool_name": "Edit", "tool_input": ["file_path": "/x/AgentsFeature.swift"]]), now: now - 4)
         }
         store.book = book
+        store.codexSessions = [AgentsSession(id: "codex:sample", project: "dynamic-notch", cwd: "/x/dynamic-notch",
+            state: .working, tool: "GPT 6.3 Astra", started: now - 75, lastEvent: now)]
         store.usage = AgentsUsageState(enabled: true, snapshot: AgentsUsageSnapshot(
             fiveHour: AgentsUsageWindow(id: "five_hour", title: "5-hour", percent: 42, resetsAt: now + 7500),
             weekly: AgentsUsageWindow(id: "seven_day", title: "Weekly", percent: 81, resetsAt: now + 3 * 86400 + 4 * 3600),
@@ -420,11 +428,11 @@ extension AgentsFeature {
         store.cost = AgentsCostReport(
             fiveHour: span(6.20, 14_300_000), day: span(18.42, 41_000_000), last7: span(96.30, 230_000_000),
             last30: span(412.75, 662_800_000), all: span(1_204.50, 1_930_000_000), firstDay: "2026-08-02",
-            models: [.init(id: "opus-5-5", cost: 380.10, tokens: 612_000_000),
+            models: [.init(id: "gpt-6.3-astra", cost: 12.43, tokens: 12_500_000), .init(id: "opus-5-5", cost: 380.10, tokens: 612_000_000),
                      .init(id: "sonnet-5-5", cost: 28.40, tokens: 41_000_000),
                      .init(id: "haiku-5-5", cost: 4.25, tokens: 9_800_000)],
             days: [8, 22, 14, 31, 5, 0, 12, 19, 27, 9, 16, 24, 11, 18.42].enumerated().map { .init(id: "day\($0.offset)", cost: $0.element) },
-            sessions: ["a": 6.12, "b": 2.40, "c": 0.85])
+            sessions: ["codex:sample": 12.43, "d": 14.29, "a": 6.12, "b": 2.40, "c": 0.85])
         return store
     }
 }

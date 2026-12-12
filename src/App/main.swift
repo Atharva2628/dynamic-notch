@@ -4,7 +4,7 @@ import AppKit
 //   --selftest        run the built-in checks and exit (0 = all passed)
 //   --geometry        print each screen's notch geometry and exit
 //   --snapshot DIR    render every notch state to PNG files in DIR and exit
-//   --cost            add up Claude Code's transcripts at API prices (nothing saved) and exit
+//   --cost            add up local agent usage at API prices (nothing saved) and exit
 
 let arguments = CommandLine.arguments
 

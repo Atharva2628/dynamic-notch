@@ -26,7 +26,7 @@ extension AgentsFeature {
         check(near(AgentsPricing.cost(AgentsCostUsage(model: "claude-opus-5-5", output: 1_000_000, fast: true)), 40)
               && near(AgentsPricing.cost(AgentsCostUsage(model: "claude-opus-4-8", input: 1_000_000, fast: true)), 10)
               && near(AgentsPricing.cost(AgentsCostUsage(model: "claude-opus-4-7", input: 1_000_000, fast: true)), 5),
-              "agents cost: fast mode prices Opus 5.5, 5 and 4.8 only")
+              "agents cost: fast mode prices Opus 5.5, 5 and 4.8")
         check(near(AgentsPricing.cost(AgentsCostUsage(model: "claude-sonnet-5-5", input: 1_000_000, usOnly: true)), 2.2)
               && near(AgentsPricing.cost(AgentsCostUsage(model: "claude-sonnet-4-5", input: 1_000_000, usOnly: true)), 3),
               "agents cost: US-only inference adds 10% on 4.6 and later models only")
@@ -111,6 +111,29 @@ extension AgentsFeature {
         check(near(reloaded.report(now: now).week, 30.5) && near(reloaded.scan(now: now, save: false).week, 30.5),
               "agents cost: the saved index survives a restart and isn't added again")
 
+        // Simulate an older index with a missing price for the same message ID.
+        let legacy = dir.appendingPathComponent("legacy", isDirectory: true)
+        try? FileManager.default.createDirectory(at: legacy, withIntermediateDirectories: true)
+        let transcript = legacy.appendingPathComponent("price.jsonl")
+        let oldLine = line("fb", "r", "claude-xxxxx-5-2", 100_000, daysAgo: 0.1)
+        let text = [oldLine, m1, oldLine].joined(separator: "\n") + "\n"
+        try? text.write(to: transcript, atomically: true, encoding: .utf8)
+        let legacyFile = JSONFile<AgentsCostScanner.Index>(url: legacy.appendingPathComponent("saved.json"))
+        let previous = AgentsCostScanner(root: legacy, store: nil, calendar: utc)
+        previous.scan(now: now, save: false)
+        var oldIndex = previous.index
+        oldIndex.pricedFable52 = nil
+        legacyFile.save(oldIndex)
+        try? text.replacingOccurrences(of: "xxxxx", with: "fable").write(to: transcript, atomically: true, encoding: .utf8)
+        let upgrade = AgentsCostScanner(root: legacy, store: legacyFile.url, calendar: utc)
+        let upgraded = upgrade.scan(now: now)
+        check(near(upgraded.today, 24) && upgraded.unpriced == 0 && near(upgrade.scan(now: now).today, 24),
+              "agents cost: price Fable 5.2 in existing indexes exactly once without losing other totals")
+        check(near(AgentsPricing.cost(AgentsCostUsage(model: "claude-fable-5-2", read: 1_000_000)), 0.2)
+              && near(AgentsPricing.cost(AgentsCostUsage(model: "claude-fable-5-2", output: 1_000_000, fast: true)), 80),
+              "agents cost: Fable 5.2 cache and fast rates")
+        try? FileManager.default.removeItem(at: legacy)
+
         // A streamed response's earlier lines carry partial output counts; the largest wins,
         // whichever order the files are read in. WebSearch calls add an estimate each.
         let streamed = dir.appendingPathComponent("streamed", isDirectory: true)
@@ -128,6 +151,33 @@ extension AgentsFeature {
               && streamScan.models.first(where: { $0.id == "opus-5-5" })?.tokens == 900_000
               && near(streamScan.sessions["s9"], 18 + AgentsPricing.webSearchCall),
               "agents cost: a streamed response counts its final output, whatever order its lines come in, and each WebSearch call counts once")
+        let codex = dir.appendingPathComponent(".codex/sessions")
+        let grok = dir.appendingPathComponent(".grok/sessions/test")
+        for folder in [codex, grok] { try? FileManager.default.createDirectory(at: folder, withIntermediateDirectories: true) }
+        let stamp = iso.string(from: now - 1)
+        let count = #"{"type":"event_msg","timestamp":"\#(stamp)","payload":{"type":"token_count","info":{"total_token_usage":{"total_tokens":101000},"last_token_usage":{"input_tokens":100000,"cached_input_tokens":90000,"output_tokens":1000,"reasoning_output_tokens":700}}}}"#
+        let events = [#"{"type":"session_meta","payload":{"id":"sample"}}"#,
+                      #"{"type":"turn_context","payload":{"model":"gpt-6.3-astra","turn_id":"t"}}"#, count, count]
+        let rollout = codex.appendingPathComponent("rollout-sample.jsonl")
+        try? (events.joined(separator: "\n") + "\n").write(to: rollout, atomically: true, encoding: .utf8)
+        let ledger = #"{"sessionId":"g","turns":[{"turnNumber":1,"endedAt":"\#(stamp)","modelUsage":{"grok-4.7":{"inputTokens":800,"cachedReadTokens":600,"outputTokens":100,"costUsdTicks":2500000000}}}]}"#
+        try? ledger.write(to: grok.appendingPathComponent("usage.json"), atomically: true, encoding: .utf8)
+        let combined = AgentsCostScanner(root: streamed, store: nil, calendar: utc, agentsHome: dir)
+        let bill = combined.scan(now: now, save: false)
+        check(near(bill.sessions["codex:sample"], 0.156) && near(bill.today, streamScan.today + 0.156 + 0.25)
+              && bill.day.tokens == streamScan.day.tokens + 101900 && bill.day.read == 90600,
+              "agents cost: aggregate Claude, Codex and Grok once, including cached input and reasoning")
+        check(near(combined.scan(now: now, save: false).today, bill.today),
+              "agents cost: unchanged files do not inflate the combined total")
+        if let h = try? FileHandle(forWritingTo: rollout) {
+            _ = try? h.seekToEnd()
+            try? h.write(contentsOf: Data((count.replacingOccurrences(of: "101000", with: "202000") + "\n").utf8))
+            try? h.close()
+        }
+        check(near(combined.scan(now: now, save: false).sessions["codex:sample"], 0.312),
+              "agents cost: keep Codex model and turn across incremental reads")
+        check(near(CodexPricing.cost(.init(model: "gpt-6.3-astra", input: 300000, output: 10000)), 5.4)
+              && CodexPricing.cost(.init(model: "unknown")) == nil, "agents cost: long context and unknown Codex models")
         try? FileManager.default.removeItem(at: dir)
 
         check(AgentsCostFormat.dollars(0.42) == "$0.42" && AgentsCostFormat.dollars(184.2) == "$184"

@@ -43,7 +43,7 @@ private struct AgentsSessionsColumn: View {
     var body: some View {
         VStack(alignment: .leading, spacing: 6) {
             header
-            if store.queue.items.isEmpty && store.book.sessions.isEmpty {
+            if store.queue.items.isEmpty && store.sessions.isEmpty {
                 empty
             } else if scrolls {
                 ScrollView(.vertical, showsIndicators: false) { list }
@@ -59,7 +59,7 @@ private struct AgentsSessionsColumn: View {
 
     private var header: some View {
         HStack(spacing: 8) {
-            Text("Claude Code").font(NotchStyle.titleFont)
+            Text("Sessions").font(NotchStyle.titleFont)
             Text(counts).font(NotchStyle.smallFont).foregroundStyle(NotchStyle.secondary)
             Spacer(minLength: 0)
             if !store.approvals {
@@ -70,7 +70,7 @@ private struct AgentsSessionsColumn: View {
     }
 
     private var counts: String {
-        let b = store.book
+        let b = store
         var parts: [String] = []
         if b.count(.working) > 0 { parts.append("\(b.count(.working)) working") }
         if b.count(.waiting) > 0 { parts.append("\(b.count(.waiting)) waiting") }
@@ -83,7 +83,7 @@ private struct AgentsSessionsColumn: View {
             ForEach(store.queue.items) { request in
                 AgentsRequestCard(request: request, actions: actions, fullText: scrolls)
             }
-            ForEach(store.book.ordered.prefix(scrolls ? Int.max : store.queue.items.isEmpty ? 2 : 1)) { session in
+            ForEach(store.sessions.prefix(scrolls ? Int.max : store.queue.items.isEmpty ? 2 : 1)) { session in
                 AgentsSessionRow(session: session, cost: store.cost?.sessions[session.id]) { actions.open(session.id) }
             }
         }
@@ -94,8 +94,8 @@ private struct AgentsSessionsColumn: View {
             Image(systemName: "sparkles")
                 .font(.system(size: 20, weight: .semibold))
                 .foregroundStyle(NotchStyle.secondary)
-            Text("No Claude Code sessions").font(NotchStyle.bodyFont)
-            Text("They show up here once Claude Code runs with the notch hooks.")
+            Text("No active sessions").font(NotchStyle.bodyFont)
+            Text("Start a Claude Code or Codex turn to see it here.")
                 .font(NotchStyle.smallFont)
                 .foregroundStyle(NotchStyle.tertiary)
         }
@@ -114,29 +114,38 @@ private struct AgentsSessionRow: View {
         Button(action: open) {
             HStack(spacing: 8) {
                 AgentsStateChip(state: session.state)
-                Text(session.project)
-                    .font(NotchStyle.titleFont)
-                    .lineLimit(1)
-                    .layoutPriority(1)
-                Text(session.tool ?? placeholder)
-                    .font(NotchStyle.monoFont)
-                    .foregroundStyle(session.tool == nil ? NotchStyle.tertiary : NotchStyle.secondary)
-                    .lineLimit(1)
-                    .truncationMode(.middle)
+                VStack(alignment: .leading, spacing: 1) {
+                    Text(session.project)
+                        .font(.system(size: 12, weight: .semibold))
+                        .lineLimit(1)
+                        .truncationMode(.middle)
+                    HStack(spacing: 5) {
+                        Text(session.isCodex ? "Codex" : "Claude")
+                            .font(.system(size: 10, weight: .semibold))
+                            .foregroundStyle(session.isCodex ? Color.mint : Color.orange)
+                            .fixedSize()
+                        Text(session.tool ?? placeholder)
+                            .font(.system(size: 10, design: .monospaced))
+                            .foregroundStyle(session.tool == nil ? NotchStyle.tertiary : NotchStyle.secondary)
+                            .lineLimit(1)
+                            .truncationMode(.middle)
+                    }
+                }
                 Spacer(minLength: 6)
                 if let cost, cost >= 0.01 {
                     Text(AgentsCostFormat.dollars(cost))
                         .font(NotchStyle.monoFont)
                         .foregroundStyle(NotchStyle.tertiary)
+                        .fixedSize()
                         .help("This session's tokens at API prices")
                 }
-                AgentsClockText(since: session.started, step: 10)
+                AgentsClockText(since: session.started, step: 10).fixedSize()
                 Image(systemName: "arrow.up.forward.app")
                     .font(.system(size: 12, weight: .medium))
                     .foregroundStyle(hovering.wrappedValue ? Color.white : NotchStyle.tertiary)
             }
             .padding(.horizontal, 10)
-            .frame(height: 30)
+            .frame(height: 38)
             .background(hovering.wrappedValue ? NotchStyle.cardHover : NotchStyle.card,
                         in: RoundedRectangle(cornerRadius: 9, style: .continuous))
             .contentShape(RoundedRectangle(cornerRadius: 9, style: .continuous))
@@ -338,7 +347,7 @@ private struct AgentsAwayRow: View {
                 .font(.system(size: 12, weight: .semibold))
                 .foregroundStyle(status.keepAwake ? Color.yellow : NotchStyle.secondary)
             VStack(alignment: .leading, spacing: 1) {
-                Text("Agent Away").font(.system(size: 11, weight: .semibold))
+                Text("Agent Away · Claude + Codex").font(.system(size: 11, weight: .semibold))
                 Text(status.line)
                     .font(.system(size: 10))
                     .foregroundStyle(status.heat == nil ? NotchStyle.secondary : Color.orange)
@@ -357,7 +366,7 @@ private struct AgentsAwayRow: View {
                 }
                 .buttonStyle(.plain)
                 .help(status.keepAwake ? "Turn keep awake off (also turns off ask first)"
-                                       : "Keep the Mac awake for Claude, even with the lid closed")
+                                       : "Keep the Mac awake for Claude and Codex, even with the lid closed")
             }
         }
         .padding(8)
@@ -365,21 +374,21 @@ private struct AgentsAwayRow: View {
     }
 }
 
-/// The Home card: how many sessions work or wait, and the highest usage per plan.
+/// The Home card: how many sessions work or wait, and weekly, session and Fable usage.
 struct AgentsHomeCard: View {
     @ObservedObject var store: AgentsStore
     let actions: AgentsActions
 
     var body: some View {
-        let working = store.book.count(.working)
-        let waiting = store.book.count(.waiting)
+        let working = store.count(.working)
+        let waiting = store.count(.waiting)
         let requests = store.queue.items.count
         VStack(alignment: .leading, spacing: 0) {
             HStack(spacing: 6) {
                 Image(systemName: "sparkles")
                     .font(.system(size: 13, weight: .semibold))
                     .foregroundStyle(Color(red: 0.8, green: 0.6, blue: 1))
-                Text("Claude").font(NotchStyle.titleFont)
+                Text("Agents").font(NotchStyle.titleFont)
                 Spacer(minLength: 0)
                 if requests > 0 {
                     Label("\(requests)", systemImage: "hand.raised.fill")
@@ -400,7 +409,7 @@ struct AgentsHomeCard: View {
                 Text("waiting for you").font(NotchStyle.smallFont).foregroundStyle(NotchStyle.secondary)
             }
             if let cost = store.cost, !cost.scanning {
-                Text("\(AgentsCostFormat.dollars(cost.today)) · \(AgentsCostFormat.tokens(cost.day.tokens)) tokens today")
+                Text("≈\(AgentsCostFormat.dollars(cost.today)) · \(AgentsCostFormat.tokens(cost.day.tokens)) tok today")
                     .font(.system(size: 10))
                     .monospacedDigit()
                     .foregroundStyle(NotchStyle.tertiary)
@@ -448,7 +457,7 @@ private struct AgentsCostLine: View {
     var body: some View {
         if report.scanning {
             HStack(spacing: 6) {
-                Text("API $").font(.system(size: 12, weight: .semibold)).foregroundStyle(NotchStyle.tertiary)
+                Text("API ≈").font(.system(size: 12, weight: .semibold)).foregroundStyle(NotchStyle.tertiary)
                 Text("adding up your transcripts…").foregroundStyle(NotchStyle.secondary)
             }
             .font(.system(size: 14))
@@ -467,7 +476,7 @@ private struct AgentsCostLine: View {
                 }
                 .font(.system(size: 12))
                 GridRow {
-                    Text("API $").font(.system(size: 12, weight: .semibold)).foregroundStyle(NotchStyle.tertiary)
+                    Text("API ≈").font(.system(size: 12, weight: .semibold)).foregroundStyle(NotchStyle.tertiary)
                         .gridColumnAlignment(.leading)
                     ForEach(spans, id: \.short) { s in
                         Text(AgentsCostFormat.dollars(s.totals.cost, compact: true)).fontWeight(.semibold)
@@ -489,7 +498,7 @@ private struct AgentsCostLine: View {
             .padding(.vertical, 8)
             .frame(maxWidth: .infinity, alignment: .leading)
             .background(NotchStyle.card, in: RoundedRectangle(cornerRadius: 10, style: .continuous))
-            .help("What Claude Code's tokens would cost on the Claude API (your plan doesn't bill per token), "
+            .help("Estimated API cost of Claude Code, Codex and Grok CLI usage, "
                   + "read from this Mac's transcripts. All time is \(AgentsCostSpans.since(report)).")
         }
     }
@@ -502,18 +511,18 @@ struct AgentsCostPanel: View {
     var body: some View {
         VStack(alignment: .leading, spacing: 10) {
             HStack(spacing: 8) {
-                Text("At API prices").font(NotchStyle.titleFont)
-                Text("what these tokens would cost on the Claude API; your plan doesn't bill per token")
+                Text("API equivalent").font(NotchStyle.titleFont)
+                Text("Claude Code + Codex + Grok CLI · Grok Bot has no token breakdown")
                     .font(NotchStyle.smallFont)
                     .foregroundStyle(NotchStyle.tertiary)
                     .lineLimit(1)
             }
             if report.scanning {
-                Text("Adding up your Claude Code transcripts… The first pass reads them all once.")
+                Text("Adding up local usage… The first pass reads them all once.")
                     .font(NotchStyle.bodyFont)
                     .foregroundStyle(NotchStyle.secondary)
             } else {
-                HStack(alignment: .top, spacing: 26) {
+                HStack(alignment: .top, spacing: 18) {
                     Grid(alignment: .leading, horizontalSpacing: 8, verticalSpacing: 4) {
                         ForEach(AgentsCostSpans.list(report), id: \.short) { s in
                             GridRow {
@@ -566,15 +575,24 @@ struct AgentsCostPanel: View {
 
     /// The models behind the last 30 days, most expensive first.
     private var models: some View {
-        VStack(alignment: .leading, spacing: 4) {
-            ForEach(report.models.prefix(4)) { m in
-                HStack(spacing: 8) {
-                    Text(AgentsCostFormat.modelName(m.id)).font(NotchStyle.bodyFont).frame(width: 82, alignment: .leading)
-                    Text(AgentsCostFormat.dollars(m.cost)).font(NotchStyle.bodyFont).monospacedDigit().frame(width: 62, alignment: .trailing)
-                    Text("\(AgentsCostFormat.tokens(m.tokens)) tok").font(NotchStyle.smallFont).foregroundStyle(NotchStyle.tertiary)
+        Grid(alignment: .leading, horizontalSpacing: 7, verticalSpacing: 4) {
+            ForEach(report.models) { m in
+                GridRow {
+                    Text(AgentsCostFormat.modelName(m.id))
+                        .font(NotchStyle.bodyFont)
+                        .minimumScaleFactor(0.82)
+                        .help(m.id)
+                    Text(AgentsCostFormat.dollars(m.cost))
+                        .font(NotchStyle.bodyFont).monospacedDigit()
+                        .gridColumnAlignment(.trailing)
+                        .fixedSize()
+                    Text("\(AgentsCostFormat.tokens(m.tokens)) tok")
+                        .font(NotchStyle.smallFont).foregroundStyle(NotchStyle.tertiary)
+                        .gridColumnAlignment(.trailing)
+                        .fixedSize()
                 }
-                .lineLimit(1)
             }
         }
+        .lineLimit(1)
     }
 }

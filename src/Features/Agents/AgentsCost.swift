@@ -50,6 +50,8 @@ enum AgentsPricing {
     /// reads and writes): Claude Haiku 5.5 costs more above 100,000. `fast` is fast mode.
     static func rates(for key: String, promptTokens: Int = 0, fast: Bool = false) -> Rates? {
         switch key {
+        // https://platform.claude.com/docs/en/models/fable-5-2/whats-new-fable-5-2
+        case "fable-5-2", "mythos-5-2": return fast ? .standard(16, 80, readFactor: 0.025) : .standard(8, 40, readFactor: 0.025)
         case "fable-5-1", "mythos-5-1": return .standard(10, 50, readFactor: 0.025)
         case "fable-5", "mythos-5": return .standard(10, 50)
         case "opus-5-5": return fast ? .standard(8, 40, readFactor: 0.05) : .standard(4, 20, readFactor: 0.05)
@@ -210,7 +212,14 @@ struct AgentsCostReport: Equatable {
 /// Confined to one serial queue; not thread-safe on its own.
 final class AgentsCostScanner {
     struct Index: Codable {
-        struct File: Codable { var offset: Int64; var size: Int64 }
+        struct File: Codable {
+            var offset: Int64
+            var size: Int64
+            var codex: CodexUsageCursor?
+            var modified: Date?
+        }
+        var otherSourcesScanned: Bool?
+        var pricedFable52: Bool?
         struct Session: Codable { var cost: Double; var day: String }
         /// A response already read: its day, the largest output count so far (a streamed
         /// response's earlier lines carry partial counts), and whether it was counted.
@@ -235,6 +244,7 @@ final class AgentsCostScanner {
     static let keepSlots = 2 * 86_400 / 600
     private(set) var index = Index()
     private let root: URL
+    private let agentsHome: URL?
     private let file: JSONFile<Index>?
     private var dirty = false
     private var loaded = false
@@ -247,7 +257,8 @@ final class AgentsCostScanner {
     private let iso = ISO8601DateFormatter()
 
     /// `calendar` fixes the time zone (tests); without it the scanner follows the system's.
-    init(root: URL, store: URL?, calendar: Calendar? = nil) {
+    init(root: URL, store: URL?, calendar: Calendar? = nil, agentsHome: URL? = nil) {
+        self.agentsHome = agentsHome ?? (root == Self.defaultRoot ? FileManager.default.homeDirectoryForCurrentUser : nil)
         self.root = root
         self.calendar = calendar ?? .current
         followsSystemZone = calendar == nil
@@ -309,21 +320,60 @@ final class AgentsCostScanner {
         // Oldest first: a resumed or forked session copies earlier history, which then
         // counts for the session it was first written in.
         found.sort { $0.created != $1.created ? $0.created < $1.created : $0.url.path < $1.url.path }
+        // Keep old daily totals (even after transcripts expire). For existing indexes,
+        // revisit only Fable/Mythos 5.2 lines skipped by the previous rate table.
+        let backfill = index.pricedFable52 != true && !index.unpriced.isEmpty
         for (url, size, modified, _) in found {
             let path = url.path
             present.insert(path)
             var state = index.files[path] ?? Index.File(offset: 0, size: 0)
             if size < state.offset { state = Index.File(offset: 0, size: 0) }   // rewritten: read again; dedupe skips repeats
+            if backfill, modified >= oldest, state.offset > 0 {
+                _ = read(path, from: 0, cutoff: keepFrom, cursor: &state.codex, backfillBefore: state.offset)
+            }
             guard size > state.offset else { continue }
             if state.offset == 0 && modified < oldest {
                 index.files[path] = Index.File(offset: size, size: size)      // nothing in the window
                 dirty = true
                 continue
             }
-            state.offset = read(path, from: state.offset, cutoff: cutoff)
+            state.offset = read(path, from: state.offset, cutoff: cutoff, cursor: &state.codex)
             state.size = size
             index.files[path] = state
             dirty = true
+        }
+        if index.pricedFable52 != true { index.pricedFable52 = true; dirty = true }
+        if let home = agentsHome {
+            let extraCutoff = index.otherSourcesScanned == true ? keepFrom : ""
+            for folder in [".codex/sessions", ".codex/archived_sessions", ".grok/sessions"] {
+                let grok = folder == ".grok/sessions"
+                guard let walker = FileManager.default.enumerator(at: home.appendingPathComponent(folder),
+                        includingPropertiesForKeys: keys, options: [.skipsHiddenFiles, .skipsPackageDescendants]) else { continue }
+                while let url = walker.nextObject() as? URL {
+                    guard grok ? url.lastPathComponent == "usage.json" :
+                            (url.lastPathComponent.hasPrefix("rollout-") && url.pathExtension == "jsonl"),
+                          let values = try? url.resourceValues(forKeys: Set(keys)),
+                          let size = values.fileSize.map(Int64.init) else { continue }
+                    let path = url.path
+                    present.insert(path)
+                    var state = index.files[path] ?? Index.File(offset: 0, size: 0)
+                    if grok {
+                        if state.size == size, state.modified == values.contentModificationDate { continue }
+                        guard let data = try? Data(contentsOf: url) else { continue }
+                        for record in GrokCLIUsage.records(data) { add(record, cutoff: extraCutoff) }
+                        state.modified = values.contentModificationDate
+                    } else {
+                        if size < state.offset { state = .init(offset: 0, size: 0) }
+                        guard size > state.offset else { continue }
+                        if state.codex == nil { state.codex = CodexUsageCursor() }
+                        state.offset = read(path, from: state.offset, cutoff: extraCutoff, cursor: &state.codex)
+                    }
+                    state.size = size
+                    index.files[path] = state
+                    dirty = true
+                }
+            }
+            index.otherSourcesScanned = true
         }
         for path in index.files.keys where !present.contains(path) {
             index.files[path] = nil
@@ -336,13 +386,27 @@ final class AgentsCostScanner {
         return report(now: now)
     }
 
+    private func add(_ record: LocalUsageRecord, cutoff: String) {
+        guard index.seen[record.key] == nil,
+              let date = isoFractional.date(from: record.timestamp) ?? iso.date(from: record.timestamp) else { return }
+        let d = day(date)
+        guard d >= cutoff else { return }
+        let u = record.usage
+        index.seen[record.key] = .init(day: d, output: u.output, counted: record.dollars != nil)
+        guard let dollars = record.dollars else { index.unpriced[d, default: 0] += 1; return }
+        index.days[d, default: [:]][u.model, default: AgentsCostTotals()].add(dollars, u)
+        addToSlot(Self.slot(date), dollars, u)
+        addToSession(record.session, dollars, day: d)
+    }
+
     /// Reads complete lines from `offset` and returns the offset after the last one.
-    private func read(_ path: String, from offset: Int64, cutoff: String) -> Int64 {
+    private func read(_ path: String, from offset: Int64, cutoff: String, cursor: inout CodexUsageCursor?, backfillBefore: Int64? = nil) -> Int64 {
         guard let handle = FileHandle(forReadingAtPath: path) else { return offset }
         defer { try? handle.close() }
         do { try handle.seek(toOffset: UInt64(offset)) } catch { return offset }
         var position = offset
         var carry = Data()
+        let fable = Data("claude-fable-5-2".utf8), mythos = Data("claude-mythos-5-2".utf8)
         let marker = Data(#""type":"assistant""#.utf8)
         while true {
             let chunk = autoreleasepool { (try? handle.read(upToCount: 1 << 20)) ?? Data() }
@@ -353,7 +417,20 @@ final class AgentsCostScanner {
                 let line = carry[start..<newline]
                 // Each parsed line's objects go as soon as it's counted; a transcript can hold
                 // thousands of large lines.
-                if line.range(of: marker) != nil { autoreleasepool { take(line, cutoff: cutoff) } }
+                if let end = backfillBefore {
+                    if position >= end { return position }
+                    if line.range(of: fable) != nil || line.range(of: mythos) != nil {
+                        autoreleasepool { take(line, cutoff: cutoff, backfill: true) }
+                    }
+                } else if cursor != nil {
+                    let prefix = line.prefix(200)
+                    if prefix.range(of: Data("turn_context".utf8)) != nil || prefix.range(of: Data("session_meta".utf8)) != nil
+                        || prefix.range(of: Data("token_count".utf8)) != nil {
+                        autoreleasepool {
+                            if let record = cursor?.take(line) { add(record, cutoff: cutoff) }
+                        }
+                    }
+                } else if line.range(of: marker) != nil { autoreleasepool { take(line, cutoff: cutoff) } }
                 position += Int64(newline - start + 1)
                 start = carry.index(after: newline)
             }
@@ -364,7 +441,7 @@ final class AgentsCostScanner {
     }
 
     /// Counts one transcript line if it's a priced assistant response not seen before.
-    private func take(_ line: Data, cutoff: String) {
+    private func take(_ line: Data, cutoff: String, backfill: Bool = false) {
         guard let json = (try? JSONSerialization.jsonObject(with: line)) as? [String: Any],
               json["type"] as? String == "assistant",
               let message = json["message"] as? [String: Any],
@@ -372,6 +449,7 @@ final class AgentsCostScanner {
               let model = message["model"] as? String,
               let stamp = json["timestamp"] as? String,
               let date = isoFractional.date(from: stamp) ?? iso.date(from: stamp) else { return }
+        if backfill, !["fable-5-2", "mythos-5-2"].contains(AgentsPricing.key(for: model) ?? "") { return }
         let day = day(date)
         guard day >= cutoff else { return }
         let slot = Self.slot(date)
@@ -423,6 +501,9 @@ final class AgentsCostScanner {
             }
             // Its first line had no tokens; count this one if it has.
             guard usage.tokens > 0, let pricing, let dollars else { return }
+            if backfill, let missing = index.unpriced[prev.day] {
+                index.unpriced[prev.day] = missing > 1 ? missing - 1 : nil
+            }
             let s = prev.slot ?? slot
             index.seen[key] = Index.Seen(day: prev.day, output: usage.output, counted: true, slot: s)
             index.days[prev.day, default: [:]][pricing, default: AgentsCostTotals()].add(dollars, usage)
@@ -528,6 +609,8 @@ enum AgentsCostFormat {
 
     /// "Opus 5.5" from "opus-5-5".
     static func modelName(_ key: String) -> String {
+        if key.hasPrefix("gpt-") { return "GPT " + key.dropFirst(4).replacingOccurrences(of: "-", with: " ").capitalized }
+        if key.hasPrefix("grok-cli:") { return key.dropFirst(9).replacingOccurrences(of: "-", with: " ").capitalized }
         let parts = key.split(separator: "-")
         guard let family = parts.first else { return key }
         let version = parts.dropFirst().joined(separator: ".")

@@ -6,6 +6,7 @@ struct PlanReading: Codable, Equatable {
     var windows: [AgentsUsageWindow]
     var fetchedAt: Date
     var manual = false
+    var fromBot: Bool?
 }
 
 struct PlanState: Equatable {
@@ -22,6 +23,7 @@ struct PlanState: Equatable {
         let age = now.timeIntervalSince(reading.fetchedAt)
         let time = age < 60 ? "just now" : AgentsFormat.duration(age) + " ago"
         if reading.manual { return "Saved " + time }
+        if reading.fromBot == true { return "Grok Bot · " + time }
         return problem ?? "Updated " + time
     }
 }
@@ -158,7 +160,12 @@ final class AgentsPlanMonitor {
     func refresh() {
         guard timer != nil, Date().timeIntervalSince(lastCheck) >= 30 else { return }
         lastCheck = Date()
-        if cache.grok?.manual == false { dashboard.check() }
+        if let bot = GrokBotUsage.latest(now: lastCheck),
+           bot.fetchedAt > (cache.grok?.fetchedAt ?? .distantPast) || (cache.grok?.manual == true && cache.grok?.windows.first?.resetsAt == nil) {
+            update(PlanState(reading: bot), grok: true)
+        } else if cache.grok?.manual == false && cache.grok?.fromBot != true {
+            dashboard.check()
+        }
         guard request == nil else { return }
         request = Task { [weak self] in
             let result = await CodexLimits.fetch()

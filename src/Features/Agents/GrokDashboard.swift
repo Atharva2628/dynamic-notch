@@ -159,3 +159,37 @@ private struct DashboardView: View {
         .frame(minWidth: 760, minHeight: 460)
     }
 }
+
+/// The desktop app stores its last personal weekly meter under a base32-encoded
+/// "weekly-usage.cache" suffix. Only read this small usage record.
+enum GrokBotUsage {
+    static func parse(_ data: Data, now: Date) -> PlanReading? {
+        guard let json = try? JSONSerialization.jsonObject(with: data) as? [String: Any],
+              let value = json["value"] as? [String: Any],
+              let record = value["reading"] as? [String: Any],
+              let usage = record["usage"] as? [String: Any],
+              usage["isTeamSeat"] as? Bool == false,
+              usage["hasNonZeroIncludedLimit"] as? Bool == true,
+              let used = usage["percentUsed"] as? Double, (0...100).contains(used),
+              let date = AgentsUsageParser.date(record["readAtMs"]), date <= now,
+              let expires = AgentsUsageParser.date(value["expiresAtMs"]), expires > now,
+              let reset = AgentsUsageParser.date(usage["nextResetMs"]), reset > now else { return nil }
+        var reading = GrokLimits.reading(used, reset: reset, now: date, manual: false)
+        reading.fromBot = true
+        return reading
+    }
+
+    static func latest(now: Date) -> PlanReading? {
+        let folder = FileManager.default.homeDirectoryForCurrentUser
+            .appendingPathComponent("Library/Application Support/Grok Bot/sand-client-persistence")
+        let files = (try? FileManager.default.contentsOfDirectory(at: folder, includingPropertiesForKeys: nil)) ?? []
+        let readings = files.compactMap { url -> PlanReading? in
+            guard url.lastPathComponent.hasSuffix("o5swk23mpewxk43bm5ss4y3bmnugk.blob"),
+                  let values = try? url.resourceValues(forKeys: [.isRegularFileKey, .fileSizeKey]),
+                  values.isRegularFile == true, (values.fileSize ?? 0) < 65536,
+                  let data = try? Data(contentsOf: url) else { return nil }
+            return parse(data, now: now)
+        }
+        return readings.count == 1 ? readings.first : nil
+    }
+}
